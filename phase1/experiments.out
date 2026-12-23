@@ -1,0 +1,141 @@
+
+=== 1. The control plane is itself Pods
+$ kubectl -n kube-system get pods -o wide
+NAME                                            READY   STATUS    RESTARTS   AGE   IP           NODE                    NOMINATED NODE   READINESS GATES
+coredns-559f6c778d-7zqxr                        1/1     Running   0          26s   10.244.0.2   kubelab-control-plane   <none>           <none>
+coredns-559f6c778d-9drrf                        1/1     Running   0          26s   10.244.0.4   kubelab-control-plane   <none>           <none>
+etcd-kubelab-control-plane                      1/1     Running   0          35s   172.19.0.5   kubelab-control-plane   <none>           <none>
+kindnet-8k9mg                                   1/1     Running   0          26s   172.19.0.5   kubelab-control-plane   <none>           <none>
+kindnet-dgzpw                                   1/1     Running   0          22s   172.19.0.6   kubelab-worker          <none>           <none>
+kindnet-gdqwj                                   1/1     Running   0          22s   172.19.0.7   kubelab-worker2         <none>           <none>
+kube-apiserver-kubelab-control-plane            1/1     Running   0          34s   172.19.0.5   kubelab-control-plane   <none>           <none>
+kube-controller-manager-kubelab-control-plane   1/1     Running   0          34s   172.19.0.5   kubelab-control-plane   <none>           <none>
+kube-proxy-94xvn                                1/1     Running   0          22s   172.19.0.7   kubelab-worker2         <none>           <none>
+kube-proxy-9fccl                                1/1     Running   0          22s   172.19.0.6   kubelab-worker          <none>           <none>
+kube-proxy-zfwhx                                1/1     Running   0          26s   172.19.0.5   kubelab-control-plane   <none>           <none>
+kube-scheduler-kubelab-control-plane            1/1     Running   0          34s   172.19.0.5   kubelab-control-plane   <none>           <none>
+
+=== 2. Everything is an API object
+resource kinds served: 71
+API groups besides core: 21
+$ kubectl explain deployment.spec.strategy.type
+GROUP:      apps
+KIND:       Deployment
+VERSION:    v1
+
+FIELD: type <string>
+ENUM:
+    Recreate
+    RollingUpdate
+
+DESCRIPTION:
+    Type of deployment. Can be "Recreate" or "RollingUpdate". Default is
+    RollingUpdate.
+    
+    Possible enum values:
+     - `"Recreate"` Kill all existing pods before creating new ones.
+     - `"RollingUpdate"` Replace the old ReplicaSets by new one using rolling
+    update i.e gradually scale down the old ReplicaSets and scale up the new
+    one.
+    
+
+
+=== 3. Ownership chain
+Deployment/web  <-  (no owner)
+ReplicaSet/web-76966f6d68  <-  Deployment/web
+Pod/web-76966f6d68-khhrn  <-  ReplicaSet/web-76966f6d68
+Pod/web-76966f6d68-n9sfr  <-  ReplicaSet/web-76966f6d68
+
+=== 4. Delete every Pod; the ReplicaSet replaces them
+before:
+POD                    UID                                    IP           NODE
+web-76966f6d68-khhrn   edb4efbc-2a4c-46ac-95e4-e03447b1822d   10.244.1.3   kubelab-worker
+web-76966f6d68-n9sfr   16ee8042-2a01-4126-be45-4eb93d507195   10.244.1.2   kubelab-worker
+$ kubectl delete pod -l app=web --wait=true
+pod "web-76966f6d68-khhrn" deleted from kubelab namespace
+pod "web-76966f6d68-n9sfr" deleted from kubelab namespace
+deployment "web" successfully rolled out
+after:
+POD                    UID                                    IP           NODE
+web-76966f6d68-4tzt7   9dbf5dac-f964-45f3-9d5d-7bc3a7a9bc42   10.244.3.2   kubelab-worker2
+web-76966f6d68-swrr4   c39a8155-3c45-418e-937c-71d5bca2ee5f   10.244.1.4   kubelab-worker
+
+=== 5. Relabel one Pod; it stops counting and a replacement appears
+$ kubectl label pod web-76966f6d68-4tzt7 app=quarantined --overwrite
+pod/web-76966f6d68-4tzt7 labeled
+Waiting for deployment "web" rollout to finish: 1 of 2 updated replicas are available...
+deployment "web" successfully rolled out
+NAME                   READY   STATUS    RESTARTS   AGE   APP
+web-76966f6d68-25j5d   1/1     Running   0          1s    web
+web-76966f6d68-4tzt7   1/1     Running   0          5s    quarantined
+web-76966f6d68-swrr4   1/1     Running   0          5s    web
+owner of web-76966f6d68-4tzt7: "none"
+$ kubectl delete pod web-76966f6d68-4tzt7
+pod "web-76966f6d68-4tzt7" deleted from kubelab namespace
+
+=== 6. Field ownership: who owns spec.replicas?
+after server-side apply:
+kubectl  op=Apply  subresource=-  owns replicas: true
+kube-controller-manager  op=Update  subresource=status  owns replicas: false
+$ kubectl scale deployment web --replicas=4
+deployment.apps/web scaled
+after kubectl scale:
+kubectl  op=Apply  subresource=-  owns replicas: false
+kubectl  op=Update  subresource=scale  owns replicas: true
+kube-controller-manager  op=Update  subresource=status  owns replicas: false
+
+=== 7. The file and the cluster now disagree
+$ kubectl diff --server-side -f manifests/   (without --force-conflicts)
+W1222 20:53:31.417741    8193 diff.go:718] Object (apps/v1, Kind=Deployment: web) keeps changing, diffing without lock
+Error from server (Conflict): Apply failed with 1 conflict: conflict with "kubectl" with subresource "scale" using apps/v1: .spec.replicas
+exit code: 2
+$ kubectl apply --server-side -f manifests/
+namespace/kubelab serverside-applied
+error: Apply failed with 1 conflict: conflict with "kubectl" with subresource "scale" using apps/v1: .spec.replicas
+Please review the fields above--they currently have other managers. Here
+are the ways you can resolve this warning:
+* If you intend to manage all of these fields, please re-run the apply
+  command with the `--force-conflicts` flag.
+* If you do not intend to manage all of the fields, please edit your
+  manifest to remove references to the fields that should keep their
+  current managers.
+* You may co-own fields by updating your manifest to match the existing
+  value; in this case, you'll become the manager if the other manager(s)
+  stop managing the field (remove it from their configuration).
+See https://kubernetes.io/docs/reference/using-api/server-side-apply/#conflicts
+exit code: 1
+$ kubectl apply --server-side --force-conflicts -f manifests/
+namespace/kubelab serverside-applied
+deployment.apps/web serverside-applied
+exit code: 0
+deployment "web" successfully rolled out
+kubectl  op=Apply  subresource=-  owns replicas: true
+kube-controller-manager  op=Update  subresource=status  owns replicas: false
+
+=== 8. Delete the Deployment; its dependents are garbage-collected
+$ kubectl delete deployment web --cascade=foreground
+deployment.apps "web" deleted from kubelab namespace
+No resources found in kubelab namespace.
+recreate it from the file:
+namespace/kubelab serverside-applied
+deployment.apps/web serverside-applied
+Waiting for deployment "web" rollout to finish: 0 of 2 updated replicas are available...
+Waiting for deployment "web" rollout to finish: 1 of 2 updated replicas are available...
+deployment "web" successfully rolled out
+
+=== 9. Recent events
+Killing             Pod          Stopping container podinfo
+Started             Pod          Container started
+Pulled              Pod          Container image "ghcr.io/stefanprodan/podinfo:6.16.0" already present on machine and can be accessed by the pod
+Scheduled           Pod          Successfully assigned kubelab/web-76966f6d68-bkqjk to kubelab-worker2
+Pulled              Pod          Container image "ghcr.io/stefanprodan/podinfo:6.16.0" already present on machine and can be accessed by the pod
+Started             Pod          Container started
+Created             Pod          Container created
+Scheduled           Pod          Successfully assigned kubelab/web-76966f6d68-z2w5m to kubelab-worker
+Started             Pod          Container started
+SuccessfulCreate    ReplicaSet   Created pod: web-76966f6d68-wpwqk
+SuccessfulCreate    ReplicaSet   Created pod: web-76966f6d68-z2w5m
+Created             Pod          Container created
+Pulled              Pod          Container image "ghcr.io/stefanprodan/podinfo:6.16.0" already present on machine and can be accessed by the pod
+Scheduled           Pod          Successfully assigned kubelab/web-76966f6d68-wpwqk to kubelab-worker2
+ScalingReplicaSet   Deployment   Scaled up replica set web-76966f6d68 from 0 to 2

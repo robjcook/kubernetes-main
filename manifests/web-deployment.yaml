@@ -1,0 +1,25 @@
+# Generated with:
+#   kubectl create deployment web --namespace=kubelab \
+#     --image=ghcr.io/stefanprodan/podinfo:6.16.0 --replicas=2 --dry-run=client -o yaml
+# then trimmed: the generator also emits empty strategy, resources, and status fields.
+# Probes, resource requests, and a rollout strategy arrive in Phase 2.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: kubelab
+  labels:
+    app: web
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+        - name: podinfo
+          image: ghcr.io/stefanprodan/podinfo:6.16.0
